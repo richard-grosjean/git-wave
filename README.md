@@ -47,6 +47,8 @@ code --install-extension rgro.git-wave
   diff right beside them. Double-click a file to open it in VS Code's diff editor. No dependency on
   the built-in Git extension.
 - **Highlight a branch.** Hover a branch, remote or tag to dim everything that isn't in its history.
+- **Find** with `Ctrl+F` / `Cmd+F`: steps through matching commits with the graph still in view, and
+  searches older commits that aren't loaded yet.
 - Instant filter by message, author, hash, or ref name. Resizable Author and Date columns.
 - Wide histories scroll horizontally inside the graph column (shift+wheel or the slim scrollbar).
 - Auto-refreshes when refs, HEAD, the working tree, or worktree metadata change.
@@ -59,6 +61,7 @@ code --install-extension rgro.git-wave
 - In the graph, click the folder badge on a branch chip (or a dotted worktree chip for a detached
   worktree) for the worktree actions menu. A padlock on the badge means the worktree is locked.
 - Click a parent hash in the details pane to jump to it. `↑`/`↓` move the selection, `Esc` closes it.
+- `Ctrl+F` opens find. `Enter` / `Shift+Enter` go to the next / previous match, `Esc` closes it.
 
 ## Settings
 

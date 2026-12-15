@@ -61,6 +61,15 @@ app.innerHTML = `
     <div class="c-date">Date<span class="resize" data-col="colDate"></span></div>
     <div class="c-hash">Commit</div>
   </div>
+  <div id="find-anchor">
+    <div id="find" role="search" hidden>
+      <input id="find-input" type="text" placeholder="Find" aria-label="Find commits" title="Message, author, hash or ref" spellcheck="false">
+      <span id="find-count" aria-live="polite"></span>
+      <button id="find-prev" class="icon-btn" title="Previous match (Shift+Enter)"><span class="codicon codicon-arrow-up"></span></button>
+      <button id="find-next" class="icon-btn" title="Next match (Enter)"><span class="codicon codicon-arrow-down"></span></button>
+      <button id="find-close" class="icon-btn" title="Close (Esc)"><span class="codicon codicon-close"></span></button>
+    </div>
+  </div>
   <div id="scroller" tabindex="0">
     <div id="spacer"></div>
     <div id="rows"></div>
@@ -134,6 +143,11 @@ function applyCss(): void {
   if (!scrollable) graphX = 0;
 }
 
+/** Whether a commit's subject, author, hash or a ref matches `q` (lowercase). Shared by the filter and find. */
+function commitMatches(c: Commit, q: string): boolean {
+  return c.subject.toLowerCase().includes(q) || c.author.toLowerCase().includes(q) || c.hash.startsWith(q) || c.refs.some((r) => r.name.toLowerCase().includes(q));
+}
+
 function rebuildView(): void {
   const q = filterText.trim().toLowerCase();
   if (!q) {
@@ -141,14 +155,14 @@ function rebuildView(): void {
   } else {
     view = [];
     for (let i = 0; i < commits.length; i++) {
-      const c = commits[i]!;
-      if (c.subject.toLowerCase().includes(q) || c.author.toLowerCase().includes(q) || c.hash.startsWith(q) || c.refs.some((r) => r.name.toLowerCase().includes(q))) view.push(i);
+      if (commitMatches(commits[i]!, q)) view.push(i);
     }
   }
   spacer.style.height = `${view.length * config.rowHeight + (hasMore ? config.rowHeight : 0)}px`;
   $('empty').hidden = view.length > 0 || loading;
   const real = commits.length - (commits[0]?.hash === UNCOMMITTED ? 1 : 0);
   $('count').textContent = q ? `${view.length} / ${real}` : `${real}${hasMore ? '+' : ''}`;
+  updateFindMatches();
   render();
 }
 
@@ -186,6 +200,9 @@ function render(): void {
     el.classList.toggle('head', c.hash === headHash);
     el.classList.toggle('uncommitted', c.hash === UNCOMMITTED);
     el.classList.toggle('dim', !!lit && !lit.set.has(c.hash));
+    const found = findQuery !== '' && commitMatches(c, findQuery);
+    el.classList.toggle('found', found);
+    el.classList.toggle('found-current', found && c.hash === findCurrent);
     fillRow(el, c, rows[i]!);
   }
   for (let k = used; k < pool.length; k++) pool[k]!.hidden = true;
@@ -214,7 +231,7 @@ function fillRow(el: HTMLDivElement, c: Commit, row: Row): void {
   const dateEl = el.children[3] as HTMLElement;
   const hashEl = el.children[4] as HTMLElement;
   const color = config.colors[row.color % config.colors.length] ?? '#888';
-  subject.textContent = c.subject;
+  setMarked(subject, c.subject);
   if (c.hash === UNCOMMITTED) {
     refs.replaceChildren();
     el.dataset.vscodeContext = JSON.stringify({ webviewSection: 'uncommitted', preventDefaultContextMenuItems: true });
@@ -230,11 +247,29 @@ function fillRow(el: HTMLDivElement, c: Commit, row: Row): void {
   refs.replaceChildren(...refChips(c, color));
   el.dataset.vscodeContext = JSON.stringify({ webviewSection: 'commit', hash: c.hash, subject: c.subject, preventDefaultContextMenuItems: true });
   renderAvatar(avatarEl, c);
-  nameEl.textContent = c.author;
+  setMarked(nameEl, c.author);
   authorCell.title = `${c.author} <${c.email}>`;
   dateEl.textContent = formatDate(c.date);
   dateEl.title = new Date(c.date * 1000).toLocaleString();
   hashEl.textContent = c.hash.slice(0, 8);
+}
+
+/** Sets a cell's text, marking each occurrence of the find query. */
+function setMarked(el: HTMLElement, text: string): void {
+  el.textContent = text;
+  if (!findQuery) return;
+  const lower = text.toLowerCase();
+  let at = lower.indexOf(findQuery);
+  if (at < 0) return;
+  el.textContent = '';
+  let from = 0;
+  for (; at >= 0; at = lower.indexOf(findQuery, from)) {
+    const mark = document.createElement('mark');
+    mark.textContent = text.slice(at, at + findQuery.length);
+    el.append(text.slice(from, at), mark);
+    from = at + findQuery.length;
+  }
+  el.append(text.slice(from));
 }
 
 function renderAvatar(el: HTMLElement, c: Commit): void {
@@ -608,17 +643,95 @@ function addEdge(p: Path2D, x0: number, y0: number, x1: number, y1: number): voi
   p.bezierCurveTo(x0, ym, x1, ym, x1, y1);
 }
 
+// ---------- find ----------
+// Unlike the filter, find keeps every row and the graph in place and steps through the matches.
+/** Lowercase query while the find box is open, otherwise ''. */
+let findQuery = '';
+/** View positions of the matching rows. */
+let findMatches: number[] = [];
+/** Commit of the current match. Kept after closing, so the arrow keys carry on from it. */
+let findCurrent: string | null = null;
+/** Looking for the next match in older commits that aren't loaded yet. */
+let findPending = false;
+
+function updateFindMatches(): void {
+  findMatches = findQuery ? view.flatMap((i, v) => (commitMatches(commits[i]!, findQuery) ? [v] : [])) : [];
+  renderFindCount();
+}
+
+function renderFindCount(): void {
+  const n = findMatches.length;
+  for (const id of ['find-prev', 'find-next']) $<HTMLButtonElement>(id).disabled = n === 0;
+  const at = findCurrent ? findMatches.indexOf(view.indexOf(indexByHash.get(findCurrent) ?? -1)) : -1;
+  $('find-count').textContent = !findQuery ? '' : findPending ? 'Searching older…' : n ? `${at < 0 ? '?' : at + 1} of ${n}${hasMore ? '+' : ''}` : 'No results';
+}
+
+/** Moves to the next or previous match. `stay` keeps the current row if it still matches (used while typing). */
+function findStep(dir: 1 | -1, stay = false): void {
+  findPending = false;
+  if (!findQuery) { renderFindCount(); render(); return; }
+  const cur = findCurrent ? view.indexOf(indexByHash.get(findCurrent) ?? -1) : -1;
+  const from = cur >= 0 ? cur : Math.ceil(scroller.scrollTop / config.rowHeight);
+  const inclusive = stay || cur < 0;
+  let hit = dir > 0
+    ? findMatches.find((v) => v > from || (inclusive && v === from))
+    : findMatches.filter((v) => v < from).at(-1);
+  if (hit === undefined && dir > 0 && hasMore && !(stay && findMatches.length)) {
+    findPending = true;
+    post({ type: 'loadMore' });
+  } else {
+    hit ??= dir > 0 ? findMatches[0] : findMatches.at(-1); // wrap around
+  }
+  if (hit !== undefined) {
+    findCurrent = commits[view[hit]!]!.hash;
+    scrollToRow(hit, $('find').offsetHeight);
+    if (selected && selected !== findCurrent) select(findCurrent); // the detail pane is open: follow along
+  }
+  renderFindCount();
+  render();
+}
+
+function openFind(): void {
+  const input = $<HTMLInputElement>('find-input');
+  if ($('find').hidden) {
+    $('find').hidden = false;
+    findCurrent = selected;
+    setFindQuery();
+  }
+  input.focus();
+  input.select();
+}
+
+function closeFind(): void {
+  $('find').hidden = true;
+  findQuery = '';
+  findPending = false;
+  findMatches = [];
+  scroller.focus({ preventScroll: true });
+  contextHash = findCurrent; // leave the row outlined until the next interaction
+  render();
+}
+
+function setFindQuery(): void {
+  findQuery = $<HTMLInputElement>('find-input').value.trim().toLowerCase();
+  updateFindMatches();
+  findStep(1, true);
+}
+
 // ---------- detail ----------
+/** Centers a row unless it's already in view. `inset` is the height covered at the top of the list. */
+function scrollToRow(v: number, inset = 0): void {
+  const y = v * config.rowHeight;
+  if (y < scroller.scrollTop + inset || y + config.rowHeight > scroller.scrollTop + scroller.clientHeight) scroller.scrollTop = Math.max(0, y - scroller.clientHeight / 2);
+}
+
 function select(hash: string | null, scrollIntoView = false): void {
   selected = hash;
   if (hash) {
     post({ type: 'select', hash });
     if (scrollIntoView) {
       const v = view.indexOf(indexByHash.get(hash) ?? -1);
-      if (v >= 0) {
-        const y = v * config.rowHeight;
-        if (y < scroller.scrollTop || y + config.rowHeight > scroller.scrollTop + scroller.clientHeight) scroller.scrollTop = Math.max(0, y - scroller.clientHeight / 2);
-      }
+      if (v >= 0) scrollToRow(v);
     }
   } else {
     detailEl.hidden = true;
@@ -889,11 +1002,29 @@ $('fetch').onclick = () => post({ type: 'fetch' });
 repoSel.onchange = () => post({ type: 'selectRepo', repo: repoSel.value });
 let filterTimer = 0;
 filterEl.oninput = () => { clearTimeout(filterTimer); filterTimer = window.setTimeout(() => { filterText = filterEl.value; rebuildView(); }, 80); };
+let findTimer = 0;
+const flushFind = () => { if (findTimer) { clearTimeout(findTimer); findTimer = 0; setFindQuery(); return true; } return false; };
+$('find-input').oninput = () => { clearTimeout(findTimer); findTimer = window.setTimeout(flushFind, 80); };
+$('find').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.preventDefault(); clearTimeout(findTimer); findTimer = 0; closeFind(); return; }
+  if (e.key !== 'Enter' || e.isComposing || e.target !== $('find-input')) return;
+  e.preventDefault();
+  if (!flushFind()) findStep(e.shiftKey ? -1 : 1);
+});
+$('find-prev').onclick = () => findStep(-1);
+$('find-next').onclick = () => findStep(1);
+$('find-close').onclick = () => { clearTimeout(findTimer); findTimer = 0; closeFind(); };
+window.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'f') return;
+  e.preventDefault();
+  openFind();
+});
 scroller.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { select(null); return; }
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
   e.preventDefault();
-  const cur = selected ? view.indexOf(indexByHash.get(selected) ?? -1) : -1;
+  const base = selected ?? findCurrent;
+  const cur = base ? view.indexOf(indexByHash.get(base) ?? -1) : -1;
   const next = Math.max(0, Math.min(view.length - 1, cur + (e.key === 'ArrowDown' ? 1 : -1)));
   const i = view[next];
   if (i !== undefined) select(commits[i]!.hash, true);
@@ -984,7 +1115,7 @@ window.addEventListener('message', (e: MessageEvent<HostMessage>) => {
       if (m.append) { commits.push(...m.commits); rows.push(...m.rows); }
       else {
         commits = m.commits; rows = m.rows;
-        if (repoChanged) { scroller.scrollTop = 0; selected = null; detailEl.hidden = true; }
+        if (repoChanged) { scroller.scrollTop = 0; selected = null; detailEl.hidden = true; findCurrent = null; findPending = false; }
       }
       tail = m.tail;
       hasMore = m.hasMore;
@@ -992,6 +1123,8 @@ window.addEventListener('message', (e: MessageEvent<HostMessage>) => {
       rebuildIndexes();
       applyCss();
       rebuildView();
+      // A page arrived for a pending find. If it has no match, the next one is requested once loading ends.
+      if (findPending && (findMatches.some((v) => v > view.indexOf(indexByHash.get(findCurrent ?? '') ?? -1)) || !hasMore || !m.append)) findStep(1);
       if (pendingReveal) {
         if (indexByHash.has(pendingReveal)) revealHash(pendingReveal);
         else if (hasMore && ++revealAttempts < 40) post({ type: 'loadMore' });
@@ -1034,6 +1167,7 @@ window.addEventListener('message', (e: MessageEvent<HostMessage>) => {
     case 'loading':
       loading = m.loading;
       $('spinner').hidden = !loading;
+      if (!loading && findPending) post({ type: 'loadMore' });
       $('empty').hidden = view.length > 0 || loading;
       break;
     case 'lastFetch':
