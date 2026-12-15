@@ -67,7 +67,7 @@ code --install-extension rgro.git-wave
 | `gitwave.commitsPerPage` | `500` | Commits fetched per page; more load as you scroll. |
 | `gitwave.showRemoteBranches` | `true` | Include remote-tracking branches. |
 | `gitwave.showTags` | `true` | Include tags. |
-| `gitwave.dateFormat` | `relative` | `relative`, `absolute`, or `iso`. |
+| `gitwave.dateFormat` | `relative` | `relative` (`yyyy.mm.dd` once older than 7 days), `absolute`, or `iso`. |
 | `gitwave.graph.laneWidth` | `14` | Pixels per lane. |
 | `gitwave.graph.rowHeight` | `32` | Row height in pixels. |
 | `gitwave.graph.fontSize` | `0` | Commit list font size in pixels. `0` uses VS Code's UI font size plus two. |

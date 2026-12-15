@@ -976,6 +976,11 @@
             "iso"
           ],
           "default": "relative",
+          "enumDescriptions": [
+            "Relative for the last 7 days (\"3 hours ago\"), then yyyy.mm.dd.",
+            "Date and time in your locale's format.",
+            "yyyy-mm-dd hh:mm, in UTC."
+          ],
           "description": "How commit dates are displayed."
         },
         "gitwave.graph.laneWidth": {

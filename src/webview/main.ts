@@ -770,7 +770,9 @@ function formatDate(unix: number): string {
   const d = new Date(unix * 1000);
   if (config.dateFormat === 'iso') return d.toISOString().slice(0, 16).replace('T', ' ');
   if (config.dateFormat === 'absolute') return d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-  return relativeTime(d.getTime());
+  // Relative for the last week; beyond that "3 months ago" is too vague to be useful.
+  if (Date.now() - d.getTime() < 7 * 86400 * 1000) return relativeTime(d.getTime());
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('.');
 }
 
 function relativeTime(ms: number): string {
