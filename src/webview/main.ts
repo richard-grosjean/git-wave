@@ -31,7 +31,8 @@ let headHash: string | null = null;
 /** Commit of the hovered ref chip, whose history is highlighted. */
 let hoverTip: string | null = null;
 /** Highlighted ancestry: commits reachable from the tip, plus which edges of each row lead into them. */
-let lit: { tip: string; commits: Commit[]; n: number; set: Set<string>; edges: Uint8Array[]; tail: Uint8Array } | null = null;
+interface Lit { tip: string; commits: Commit[]; n: number; set: Set<string>; edges: Uint8Array[]; tail: Uint8Array }
+let lit: Lit | null = null;
 let graphX = 0; // horizontal scroll offset of the graph column, in px
 let currentRepo = '';
 
@@ -168,7 +169,7 @@ function render(): void {
   const first = Math.max(0, Math.floor(top / rowH) - 4);
   const last = Math.min(view.length - 1, Math.ceil((top + height) / rowH) + 4);
   const filtered = filterText.trim().length > 0;
-  computeLit();
+  updateLit();
 
   let used = 0;
   for (let v = first; v <= last; v++) {
@@ -191,7 +192,8 @@ function render(): void {
 
   canvas.hidden = filtered;
   hscroll.hidden = filtered || graphFullWidth() <= graphVisibleWidth();
-  if (!filtered) drawGraph(first, last, top, height);
+  drawn = filtered ? null : [first, last, top, height];
+  if (drawn) drawGraph(...drawn);
   if (hasMore && !loading && last >= view.length - 60) post({ type: 'loadMore' });
 }
 
@@ -424,9 +426,14 @@ function drawGraph(first: number, last: number, top: number, height: number): vo
   const rLast = Math.min(n - 1, last + 1);
   const hasUncommitted = commits[0]?.hash === UNCOMMITTED;
 
-  // Paths keyed by colour, and by whether they're dimmed (outside a highlighted branch's history).
+  // Paths keyed by colour and opacity. Anything outside a highlighted branch's history is dimmed, easing
+  // from the previous highlight to the current one while a fade runs.
   const DIM = 0.2;
-  const keyed = (m: Map<string, Path2D>, c: number, dim: boolean) => { const k = `${c}|${dim ? 1 : 0}`; let p = m.get(k); if (!p) { p = new Path2D(); m.set(k, p); } return p; };
+  const fade = fadeProgress();
+  const eased = fade * fade * (3 - 2 * fade);
+  const from = fade < 1 ? litFrom : lit;
+  const alpha = (inFrom: boolean, inTo: boolean) => (inFrom ? 1 : DIM) * (1 - eased) + (inTo ? 1 : DIM) * eased;
+  const keyed = (m: Map<string, Path2D>, c: number, a: number) => { const k = `${c}|${a}`; let p = m.get(k); if (!p) { p = new Path2D(); m.set(k, p); } return p; };
   const solid = new Map<string, Path2D>();
   const dashed = new Map<string, Path2D>();
   for (let r = rFirst; r <= rLast; r++) {
@@ -435,18 +442,18 @@ function drawGraph(first: number, last: number, top: number, height: number): vo
     row.edges.forEach((e, k) => {
       // The strand leaving the uncommitted row is dashed until it reaches HEAD.
       const fromUncommitted = hasUncommitted && e.from === rows[0]!.lane && r <= (indexByHash.get(headHash ?? '') ?? -1) && e.color === rows[0]!.color;
-      const dim = !!lit && !lit.edges[r]![k];
-      addEdge(keyed(fromUncommitted ? dashed : solid, e.color, dim), x(e.from), y0, x(e.to), y1);
+      const a = alpha(!from || !!from.edges[r]![k], !lit || !!lit.edges[r]![k]);
+      addEdge(keyed(fromUncommitted ? dashed : solid, e.color, a), x(e.from), y0, x(e.to), y1);
     });
   }
   if (hasMore && last >= n - 2 && n > 0) {
     const y0 = y(n - 1), y1 = y0 + rowH * 0.6;
-    tail.forEach((e, k) => addEdge(keyed(solid, e.color, !!lit && !lit.tail[k]), x(e.from), y0, x(e.to), y1));
+    tail.forEach((e, k) => addEdge(keyed(solid, e.color, alpha(!from || !!from.tail[k], !lit || !!lit.tail[k])), x(e.from), y0, x(e.to), y1));
   }
   const stroke = (m: Map<string, Path2D>) => {
     for (const [k, p] of m) {
-      const [c, dim] = k.split('|');
-      g.globalAlpha = dim === '1' ? DIM : 1;
+      const [c, a] = k.split('|');
+      g.globalAlpha = Number(a);
       g.strokeStyle = colorOf(Number(c));
       g.stroke(p);
     }
@@ -466,7 +473,7 @@ function drawGraph(first: number, last: number, top: number, height: number): vo
     const cx = x(row.lane), cy = y(r);
     if (cx < -8 || cx > width + 8) continue;
     const col = colorOf(row.color);
-    g.globalAlpha = lit && !lit.set.has(c.hash) ? DIM : 1;
+    g.globalAlpha = alpha(!from || from.set.has(c.hash), !lit || lit.set.has(c.hash));
     g.beginPath();
     if (c.hash === UNCOMMITTED) {
       g.arc(cx, cy, 4, 0, Math.PI * 2);
@@ -543,6 +550,46 @@ function computeLit(): void {
   const tailFlags = new Uint8Array(tail.length);
   tail.forEach((e, k) => { if (below.has(e.from)) tailFlags[k] = 1; });
   lit = { tip, commits, n: commits.length, set, edges, tail: tailFlags };
+}
+
+/** Highlight being faded out of, while a fade runs. Keep FADE_MS in step with the row transition in webview.css. */
+let litFrom: Lit | null = null;
+let fadeStart: number | null = null;
+let fadeRaf = 0;
+const FADE_MS = 180;
+/** Arguments of the last graph draw, so a fade can repaint the canvas without rebuilding the rows. */
+let drawn: [first: number, last: number, top: number, height: number] | null = null;
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+function fadeProgress(): number {
+  return fadeStart === null ? 1 : Math.max(0, Math.min(1, (performance.now() - fadeStart) / FADE_MS));
+}
+
+/** Recomputes the highlight and starts a fade if it changed. */
+function updateLit(): void {
+  const prev = lit;
+  computeLit();
+  const stale = (l: Lit | null) => !!l && (l.commits !== commits || l.n !== commits.length);
+  if (stale(prev) || stale(litFrom)) { fadeStart = null; litFrom = null; return; } // rows changed, nothing to fade from
+  if (prev === lit) return;
+  if (reducedMotion.matches || document.body.classList.contains('vscode-reduce-motion')) { fadeStart = null; litFrom = null; return; }
+  const p = fadeProgress();
+  if (p < 1 && litFrom?.tip === lit?.tip) {
+    // Turning back mid-fade: continue from the current opacity.
+    litFrom = prev;
+    fadeStart = performance.now() - (1 - p) * FADE_MS;
+  } else {
+    if (p >= 0.5) litFrom = prev;
+    fadeStart = performance.now();
+  }
+  if (!fadeRaf) fadeRaf = requestAnimationFrame(fadeTick);
+}
+
+function fadeTick(): void {
+  fadeRaf = 0;
+  if (fadeProgress() >= 1) { fadeStart = null; litFrom = null; }
+  if (drawn) drawGraph(...drawn);
+  if (fadeStart !== null) fadeRaf = requestAnimationFrame(fadeTick);
 }
 
 let hoverTimer = 0;

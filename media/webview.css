@@ -81,6 +81,10 @@ body {
 .row.context { outline: 1px solid var(--vscode-list-focusOutline, var(--vscode-focusBorder)); outline-offset: -1px; }
 .row.selected { background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
 .row > div { padding: 0 6px; overflow: hidden; text-overflow: ellipsis; }
+/* Fades the branch highlight. The canvas runs the same fade (FADE_MS in main.ts). */
+.row > div { transition: opacity 180ms ease-in-out; }
+.vscode-reduce-motion .row > div { transition: none; }
+@media (prefers-reduced-motion: reduce) { .row > div { transition: none; } }
 .row .c-graph { pointer-events: none; }
 .row .c-desc { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .row .subject { overflow: hidden; text-overflow: ellipsis; }
