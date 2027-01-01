@@ -1048,11 +1048,11 @@
     "release": "node scripts/release.mjs"
   },
   "devDependencies": {
-    "@types/node": "^24.19.2",
-    "@types/vscode": "1.120.0",
+    "@types/node": "^26.6.12",
+    "@types/vscode": "1.150.0",
     "@vscode/codicons": "^0.0.45",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }
